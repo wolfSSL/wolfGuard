@@ -918,8 +918,7 @@ static int linuxkm_affinity_lock(void *arg) {
     if (preempt_count() != 0)
         return ALREADY_E;
 #if defined(CONFIG_SMP) && (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0))
-    migrate_disable(); /* this actually makes irq_count() nonzero, so that
-                        * DISABLE_VECTOR_REGISTERS() is superfluous, but
+    migrate_disable(); /* this actually makes irq_count() nonzero, but
                         * don't depend on that.
                         */
 #endif
@@ -1214,7 +1213,6 @@ int wc_linuxkm_drbg_init_ctx(struct wc_linuxkm_drbg_ctx *ctx)
 {
     unsigned int i;
     int ret;
-    int need_reenable_vec;
     int can_sleep = (preempt_count() == 0);
 
     ctx->n_rngs = max(4, (int)nr_cpu_ids);
@@ -1227,12 +1225,9 @@ int wc_linuxkm_drbg_init_ctx(struct wc_linuxkm_drbg_ctx *ctx)
 
     for (i = 0; i < ctx->n_rngs; ++i) {
         ctx->rngs[i].lock = 0;
-	need_reenable_vec = (DISABLE_VECTOR_REGISTERS() == 0);
         ret = wc_InitRng(&ctx->rngs[i].rng);
         if (ret == 0)
             ret = wc_RNG_GenerateBlock(&ctx->rngs[i].rng, ctx->rngs[i].rnd_pool, sizeof(ctx->rngs[i].rnd_pool));
-        if (need_reenable_vec)
-            REENABLE_VECTOR_REGISTERS();
         if (ret != 0) {
             pr_warn_once("WARNING: wc_linuxkm_drbg_init_ctx: wc_InitRng/wc_RNG_GenerateBlock returned %d\n",ret);
             ret = -EINVAL;
@@ -1291,7 +1286,6 @@ struct wc_rng_inst *get_drbg(struct wc_linuxkm_drbg_ctx *ctx) {
         int expected = 0;
         if (likely(wolfSSL_Atomic_Int_CompareExchange(&ctx->rngs[n].lock, &expected, new_lock_value))) {
             struct wc_rng_inst *drbg = &ctx->rngs[n];
-            drbg->disabled_vec_ops = (DISABLE_VECTOR_REGISTERS() == 0);
             return drbg;
         }
         ++n;
@@ -1308,10 +1302,6 @@ void put_drbg(struct wc_rng_inst *drbg) {
         (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0))
     int migration_disabled = (drbg->lock == 2);
     #endif
-    if (drbg->disabled_vec_ops) {
-        REENABLE_VECTOR_REGISTERS();
-        drbg->disabled_vec_ops = 0;
-    }
     WOLFSSL_ATOMIC_STORE(drbg->lock, 0);
     #if defined(CONFIG_SMP) && !defined(CONFIG_PREEMPT_COUNT) && \
         (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0))
@@ -1375,13 +1365,9 @@ retry:
 
     if (unlikely(ret == WC_NO_ERR_TRACE(RNG_FAILURE_E)) && (! retried)) {
         word32 cur_rng_status = (word32)drbg->rng.status;
-        int need_reenable_vec;
         retried = 1;
         wc_FreeRng(&drbg->rng);
-        need_reenable_vec = (DISABLE_VECTOR_REGISTERS() == 0);
         ret = wc_InitRng(&drbg->rng);
-        if (need_reenable_vec)
-            REENABLE_VECTOR_REGISTERS();
         if (ret == 0) {
             pr_warn("WARNING: reinitialized DRBG #%d after RNG_FAILURE_E with status %u.", raw_smp_processor_id(), cur_rng_status);
             goto retry;
